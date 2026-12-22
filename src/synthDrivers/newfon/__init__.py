@@ -22,9 +22,9 @@ try:
 except ImportError: # NVDA ниже 2023.1
 	from validate import Validator
 try:
-	from speech.commands import IndexCommand, PitchCommand, RateCommand, VolumeCommand, BreakCommand, SpeechCommand
+	from speech.commands import IndexCommand, PitchCommand, RateCommand, VolumeCommand, BreakCommand, CharacterModeCommand, SpeechCommand
 except ImportError: # NVDA ниже 2021.1
-	from speech import IndexCommand, PitchCommand, RateCommand, VolumeCommand, BreakCommand, SpeechCommand
+	from speech import IndexCommand, PitchCommand, RateCommand, VolumeCommand, BreakCommand, CharacterModeCommand, SpeechCommand
 from synthDriverHandler import SynthDriver, VoiceInfo, LanguageInfo, synthIndexReached, synthDoneSpeaking
 try:
 	from autoSettingsUtils.driverSetting import DriverSetting, NumericDriverSetting, BooleanDriverSetting
@@ -447,7 +447,7 @@ class SynthDriver(SynthDriver):
 			settings.append(rulexSetting)
 		return settings
 
-	supportedCommands = {IndexCommand, PitchCommand, RateCommand, VolumeCommand, BreakCommand}
+	supportedCommands = {IndexCommand, PitchCommand, RateCommand, VolumeCommand, BreakCommand, CharacterModeCommand}
 	supportedNotifications = {synthIndexReached, synthDoneSpeaking}
 
 	def __init__(self):
@@ -682,34 +682,42 @@ class SynthDriver(SynthDriver):
 		generation = self.__generation.value
 		language = self.__language
 		useRulex = self.__useRulex
+		# Индекс при чтении всего текста может отделить предлог от остальной
+		# фразы. Без явного режима называем букву только в односимвольной реплике.
+		singleCharacterUtterance = sum(len(item.strip()) for item in speechSequence if isinstance(item, str)) == 1
+		readCharacterNames = singleCharacterUtterance
 		textList = []
 		changedProsody = {}
 		for item in speechSequence:
 			if isinstance(item, str):
 				textList.append(item)
+			elif isinstance(item, CharacterModeCommand):
+				self._queueText(generation, textList, language, useRulex, readCharacterNames)
+				textList = []
+				readCharacterNames = item.state or singleCharacterUtterance
 			elif isinstance(item, IndexCommand):
 				# Индекс сообщается в том месте, где он стоит в последовательности.
 				# NVDA вешает на индексы звуки: например, звуковой отступ идёт
 				# индексом перед строкой, и сообщать о нём после всей фразы нельзя
-				self._queueText(generation, textList, language, useRulex)
+				self._queueText(generation, textList, language, useRulex, readCharacterNames)
 				textList = []
 				self.__task_queue.put(SpeechTask(self._indexTask, generation, item.index))
 			elif isinstance(item, PROSODY_COMMANDS):
-				self._queueText(generation, textList, language, useRulex)
+				self._queueText(generation, textList, language, useRulex, readCharacterNames)
 				textList = []
 				changedProsody[type(item)] = self._setProsody(item)
 			elif isinstance(item, BreakCommand):
 				# Как и в Newfon, длительность паузы передаётся ядру напрямую
 				# и отрабатывается завершающей паузой произносимого куска
 				self._setParameter(PAUSE_PARAM, max(PAUSE_MIN, min(item.time, 255)))
-				self._queueText(generation, textList, language, useRulex)
+				self._queueText(generation, textList, language, useRulex, readCharacterNames)
 				textList = []
 				self._setParameter(PAUSE_PARAM, self.__pauseBetweenPhrases)
 			elif isinstance(item, SpeechCommand):
 				log.debugWarning(f"Unsupported speech command: {item}")
 			else:
 				log.error(f"Unknown speech: {item}")
-		self._queueText(generation, textList, language, useRulex)
+		self._queueText(generation, textList, language, useRulex, readCharacterNames)
 		for command, value in changedProsody.items():
 			setting = self._prosodySetting(command)
 			if value != setting:
@@ -736,21 +744,26 @@ class SynthDriver(SynthDriver):
 			return self.__rate
 		return self.__volume
 
-	def _queueText(self, generation, textList, language, useRulex):
+	def _queueText(self, generation, textList, language, useRulex, readCharacterNames):
 		if not "".join(textList).strip():
 			return
 		# Текст готовится в рабочем потоке, а не здесь. На длинных текстах
 		# подготовка и поиск по словарю занимают заметное время, и пока они
 		# шли в основном потоке, NVDA не могла обработать команду заглушить речь
-		self.__task_queue.put(SpeechTask(self._speakTask, generation, tuple(textList), language, useRulex))
+		self.__task_queue.put(SpeechTask(
+			self._speakTask, generation, tuple(textList), language, useRulex, readCharacterNames
+		))
 
 	def _isCancelled(self, generation):
 		return generation != self.__generation.value
 
-	def _speakTask(self, generation, textList, language, useRulex):
+	def _speakTask(self, generation, textList, language, useRulex, readCharacterNames):
 		if self._isCancelled(generation):
 			return
-		text = self._processText("".join(textList).strip(), language)
+		if readCharacterNames and language == DEFAULT_LANGUAGE:
+			text = " ".join(self._processText(item.strip(), language, True) for item in textList)
+		else:
+			text = self._processText("".join(textList).strip(), language, False)
 		for chunk in _sourceSegments(text):
 			if self._isCancelled(generation):
 				return
@@ -777,9 +790,9 @@ class SynthDriver(SynthDriver):
 		if not self._isCancelled(generation):
 			synthDoneSpeaking.notify(synth=self)
 
-	def _processText(self, text, language):
+	def _processText(self, text, language, readCharacterNames):
 		if language == DEFAULT_LANGUAGE:
-			if len(text) == 1:
+			if readCharacterNames and len(text) == 1:
 				text = self.__singleCharacters.get(text.lower(), text)
 			else:
 				text = RE_CAMEL_CASE.sub(" ", text)
