@@ -72,8 +72,16 @@ pronunciation= {
 "rz": "ж",
 "sz": "ш",
 "qu": "кв",
-"v": "ф",
+"v": "в",
 }
+
+# Буквы, оставшиеся латинскими после правил выше. Ядро читает латиницу
+# по-своему (j как «ж», w как «у»), поэтому до него она не доходит
+latinLetters = str.maketrans({
+'a': "а", 'b': "б", 'c': "ц", 'd': "д", 'f': "ф", 'g': "г", 'h': "х",
+'i': "и", 'j': "й", 'k': "к", 'm': "м", 'n': "н", 'o': "о", 'p': "п",
+'q': "к", 'r': "р", 's': "с", 't': "т", 'u': "у", 'w': "в", 'z': "з",
+})
 
 rules = {
 re.compile("r(zi)", re.U|re.I): "р\\1",
@@ -85,7 +93,8 @@ re.compile("([kgh])i(e)", re.U|re.I): "\\1ь\\2",
 re.compile("c([iь])", re.U|re.I): "тьс\\1",
 re.compile("dz([iь])", re.U|re.I): "дьз\\1",
 re.compile("ą([pbfvwm]|\\b)", re.U|re.I): "om\\1",
-re.compile("ę([pbfvwm]|\\b)", re.U|re.I): "em\\1",
+re.compile("ę\\b", re.U|re.I): "e",
+re.compile("ę([pbfvwm])", re.U|re.I): "em\\1",
 re.compile("ą", re.U|re.I): "on",
 re.compile("ę", re.U|re.I): "en",
 }
@@ -130,6 +139,7 @@ def preprocessText(text):
 	for s in pronunciation:
 		text = text.replace(s, pronunciation[s])
 	text = text.replace("ьi", "и") # Еще один костыль.
+	text = text.translate(latinLetters)
 	return text
 
 def preprocessNumbers(text, language):
